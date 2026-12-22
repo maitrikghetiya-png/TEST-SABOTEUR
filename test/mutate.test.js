@@ -167,6 +167,52 @@ describe('generateMutants', () => {
     assert.throws(() => generateMutants(null), TypeError);
   });
 
+  it('returns an empty list for empty and whitespace-only source', () => {
+    assert.deepEqual(generateMutants('', { filePath: 'empty.js' }), []);
+    assert.deepEqual(generateMutants('   \n\t\r\n  ', { filePath: 'blank.js' }), []);
+  });
+
+  it('handles chained arithmetic and logical operators without overlap', () => {
+    const source = 'const r = a + b + c - d;\nconst ok = a && b && c || d;';
+    const mutants = generateMutants(source, { filePath: 'chained.js' });
+
+    assert.deepEqual(
+      mutants.map((m) => m.originalOperator),
+      ['+', '+', '-', '&&', '&&', '||']
+    );
+    assert.equal(new Set(mutants.map((m) => m.id)).size, mutants.length);
+  });
+
+  it('reports exact line and column for multi-line operators', () => {
+    const source = ['const ok = a', '  && b', '  || c;'].join('\n');
+    const mutants = generateMutants(source, { filePath: 'multiline.js' });
+
+    assert.equal(mutants.length, 2);
+    assert.equal(mutants[0].line, 2);
+    assert.equal(mutants[0].column, 2);
+    assert.equal(mutants[1].line, 3);
+    assert.equal(mutants[1].column, 2);
+  });
+
+  it('handles CRLF source without stray carriage returns in diff output', () => {
+    const source = 'export function add(a, b) {\r\n  return a + b;\r\n}\r\n';
+    const [mutant] = generateMutants(source, { filePath: 'crlf.js' });
+
+    assert.equal(mutant.diff.includes('\r'), false);
+    assert.equal(mutant.line, 2);
+    assert.equal(source.slice(mutant.start, mutant.end), '+');
+    assert.equal(applyMutant(source, mutant), 'export function add(a, b) {\r\n  return a - b;\r\n}\r\n');
+  });
+
+  it('supports script parsing mode for non-module source', () => {
+    const source = 'var total = a + b; module.exports = total;';
+    const mutants = generateMutants(source, { filePath: 'legacy.cjs', sourceType: 'script' });
+
+    assert.equal(mutants.length, 1);
+    assert.equal(mutants[0].originalOperator, '+');
+    assert.equal(mutants[0].mutatedCode, 'var total = a - b; module.exports = total;');
+  });
+
   it('produces valid mutants for the demo rules file without leaving errors', async () => {
     const source = await readFile('demo/src/rules.js', 'utf8');
     const mutants = generateMutants(source, { filePath: 'demo/src/rules.js' });

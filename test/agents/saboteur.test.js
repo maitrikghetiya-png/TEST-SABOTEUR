@@ -44,5 +44,6 @@ describe('runSaboteur', () => {
     assert.throws(() => runSaboteur({ source: 123, filePath: 'a.js' }), TypeError);
     assert.throws(() => runSaboteur({ source: 'a + b', filePath: '' }), TypeError);
     assert.throws(() => runSaboteur({ source: 'a + b', filePath: 'a.js', skipIds: 42 }), TypeError);
+    assert.throws(() => runSaboteur({ source: 'a + b', filePath: 'a.js', skipIds: 'm_123' }), TypeError);
   });
 });

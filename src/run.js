@@ -1,5 +1,5 @@
 import { spawn } from 'node:child_process';
-import { cp, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { cp, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { applyMutant, normalizeFilePath } from './mutate.js';
@@ -22,15 +22,17 @@ const IMPORT_ERROR_PATTERNS = [
 
 const SYNTAX_ERROR_PATTERNS = [/\bSyntaxError:/];
 
-const RUNTIME_ERROR_PATTERNS = [
-  /\bTypeError:/,
-  /\bReferenceError:/,
-  /\bRangeError:/,
-  /\bURIError:/,
-  /\bEvalError:/,
+const RUNTIME_ERROR_LINE_PATTERNS = [
+  /^\s*TypeError:/,
+  /^\s*ReferenceError:/,
+  /^\s*RangeError:/,
+  /^\s*URIError:/,
+  /^\s*EvalError:/,
 ];
 
 const ASSERTION_ERROR_PATTERNS = [/\bAssertionError\b/, /\bERR_ASSERTION\b/];
+const TEST_FAILURE_HEADER_PATTERN = /^(?:\s*✖\s|test at\s)/;
+const DIFF_LINE_PATTERN = /^\s*[+-]\s/;
 
 /**
  * Validate mutant input before touching the filesystem or spawning a process.
@@ -60,6 +62,9 @@ function validateMutant(mutant) {
  * @returns {string}
  */
 function sanitizeRelativeMutantPath(rawFilePath) {
+  if (rawFilePath.includes('\0')) {
+    throw new Error(`Invalid mutant filePath (contains null byte): "${rawFilePath}"`);
+  }
   const withForwardSlashes = String(rawFilePath).trim().replaceAll('\\', '/');
   if (!withForwardSlashes || withForwardSlashes.startsWith('/') || /^[a-zA-Z]:\//.test(withForwardSlashes)) {
     throw new Error(`Invalid mutant filePath (must be relative): "${rawFilePath}"`);
@@ -75,16 +80,16 @@ function sanitizeRelativeMutantPath(rawFilePath) {
 }
 
 /**
- * Resolve the mutant target file strictly inside `tempDir`.
+ * Resolve the mutant target file strictly inside `tempDir`, including symlink protection.
  * Handles both paths relative to `projectDir` (e.g. `src/rules.js`) and paths
  * prefixed with `projectDir`'s basename (e.g. `demo/src/rules.js` when `projectDir` is `.../demo`).
  *
  * @param {string} tempDir
  * @param {string} projectDir
  * @param {string} mutantFilePath
- * @returns {string}
+ * @returns {Promise<string>}
  */
-function resolveTargetFile(tempDir, projectDir, mutantFilePath) {
+async function resolveTargetFile(tempDir, projectDir, mutantFilePath) {
   const safeRelative = sanitizeRelativeMutantPath(mutantFilePath);
   const resolvedRoot = path.resolve(tempDir);
   const projectBase = path.basename(path.resolve(projectDir));
@@ -99,7 +104,49 @@ function resolveTargetFile(tempDir, projectDir, mutantFilePath) {
     throw new Error(`Resolved mutant path escapes temporary directory: "${mutantFilePath}"`);
   }
 
-  return resolvedTarget;
+  const realRoot = await realpath(resolvedRoot);
+  try {
+    const realTarget = await realpath(resolvedTarget);
+    if (!realTarget.startsWith(`${realRoot}${path.sep}`)) {
+      throw new Error(`Resolved mutant path escapes temporary directory via symlink: "${mutantFilePath}"`);
+    }
+    return realTarget;
+  } catch (error) {
+    if (error?.code === 'ENOENT') {
+      return resolvedTarget;
+    }
+    throw error;
+  }
+}
+
+/**
+ * Detect genuine runtime error lines outside AssertionError messages/diffs.
+ * Prevents an `AssertionError` whose expected/actual text mentions `TypeError:`
+ * from being misclassified as `invalid/runtime`, while still classifying mixed
+ * suites with a real runtime crash as `invalid/runtime`.
+ *
+ * @param {string} output
+ * @returns {boolean}
+ */
+function hasGenuineRuntimeError(output) {
+  let inAssertionBlock = false;
+  for (const line of output.split(/\r?\n/)) {
+    if (TEST_FAILURE_HEADER_PATTERN.test(line)) {
+      inAssertionBlock = false;
+      continue;
+    }
+    if (ASSERTION_ERROR_PATTERNS.some((pattern) => pattern.test(line))) {
+      inAssertionBlock = true;
+      continue;
+    }
+    if (inAssertionBlock || DIFF_LINE_PATTERN.test(line)) {
+      continue;
+    }
+    if (RUNTIME_ERROR_LINE_PATTERNS.some((pattern) => pattern.test(line))) {
+      return true;
+    }
+  }
+  return false;
 }
 
 /**
@@ -129,7 +176,7 @@ export function classifyFailure(stdout, stderr, timedOut = false) {
   if (SYNTAX_ERROR_PATTERNS.some((pattern) => pattern.test(output))) {
     return { status: 'invalid', reason: 'syntax' };
   }
-  if (RUNTIME_ERROR_PATTERNS.some((pattern) => pattern.test(output))) {
+  if (hasGenuineRuntimeError(stdout ?? '') || hasGenuineRuntimeError(stderr ?? '')) {
     return { status: 'invalid', reason: 'runtime' };
   }
   if (ASSERTION_ERROR_PATTERNS.some((pattern) => pattern.test(output))) {
@@ -250,7 +297,7 @@ export async function runMutant(mutant, options = {}) {
   const timestamp = new Date(startedAt).toISOString();
   const resolvedTempRoot = tempRoot !== undefined ? path.resolve(tempRoot) : os.tmpdir();
   let tempDir = null;
-  let tempDirCleaned = false;
+  let result;
 
   try {
     if (tempRoot !== undefined) {
@@ -259,7 +306,7 @@ export async function runMutant(mutant, options = {}) {
     tempDir = await mkdtemp(path.join(resolvedTempRoot, TEMP_DIR_PREFIX));
     await cp(projectDir, tempDir, { recursive: true, force: true });
 
-    const targetFile = resolveTargetFile(tempDir, projectDir, mutant.filePath);
+    const targetFile = await resolveTargetFile(tempDir, projectDir, mutant.filePath);
     const originalSource = await readFile(targetFile, 'utf8');
     const mutatedSource = applyMutant(originalSource, mutant);
     await writeFile(targetFile, mutatedSource, 'utf8');
@@ -268,7 +315,7 @@ export async function runMutant(mutant, options = {}) {
     const durationMs = Date.now() - startedAt;
 
     if (execResult.error) {
-      return {
+      result = {
         mutantId: mutant.id,
         filePath: mutant.filePath,
         status: 'invalid',
@@ -279,12 +326,10 @@ export async function runMutant(mutant, options = {}) {
         stdout: execResult.stdout,
         stderr: execResult.stderr || execResult.error.message,
         timestamp,
-        tempDirCleaned: true,
+        tempDirCleaned: false,
       };
-    }
-
-    if (!execResult.timedOut && execResult.exitCode === 0) {
-      return {
+    } else if (!execResult.timedOut && execResult.exitCode === 0) {
+      result = {
         mutantId: mutant.id,
         filePath: mutant.filePath,
         status: 'survived',
@@ -295,28 +340,28 @@ export async function runMutant(mutant, options = {}) {
         stdout: execResult.stdout,
         stderr: execResult.stderr,
         timestamp,
-        tempDirCleaned: true,
+        tempDirCleaned: false,
+      };
+    } else {
+      const classification = classifyFailure(execResult.stdout, execResult.stderr, execResult.timedOut);
+      result = {
+        mutantId: mutant.id,
+        filePath: mutant.filePath,
+        status: classification.status,
+        reason: classification.reason,
+        exitCode: execResult.exitCode,
+        signal: execResult.signal,
+        durationMs,
+        stdout: execResult.stdout,
+        stderr: execResult.stderr,
+        timestamp,
+        tempDirCleaned: false,
       };
     }
-
-    const classification = classifyFailure(execResult.stdout, execResult.stderr, execResult.timedOut);
-    return {
-      mutantId: mutant.id,
-      filePath: mutant.filePath,
-      status: classification.status,
-      reason: classification.reason,
-      exitCode: execResult.exitCode,
-      signal: execResult.signal,
-      durationMs,
-      stdout: execResult.stdout,
-      stderr: execResult.stderr,
-      timestamp,
-      tempDirCleaned: true,
-    };
   } catch (error) {
     const durationMs = Date.now() - startedAt;
     const message = error?.message ?? String(error);
-    return {
+    result = {
       mutantId: mutant.id,
       filePath: mutant.filePath,
       status: 'invalid',
@@ -327,13 +372,18 @@ export async function runMutant(mutant, options = {}) {
       stdout: '',
       stderr: message,
       timestamp,
-      tempDirCleaned: true,
+      tempDirCleaned: false,
     };
   } finally {
     if (tempDir) {
-      await rm(tempDir, { recursive: true, force: true });
-      tempDirCleaned = true;
+      try {
+        await rm(tempDir, { recursive: true, force: true });
+        result.tempDirCleaned = true;
+      } catch {
+        result.tempDirCleaned = false;
+      }
     }
-    void tempDirCleaned;
   }
+
+  return result;
 }

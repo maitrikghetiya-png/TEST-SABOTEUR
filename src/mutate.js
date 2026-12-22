@@ -104,8 +104,8 @@ function findOperatorToken(node, tokens) {
  * @returns {string}
  */
 function buildDiff(originalSource, mutatedSource, filePath, line) {
-  const origLines = originalSource.split('\n');
-  const mutLines = mutatedSource.split('\n');
+  const origLines = originalSource.split(/\r?\n/);
+  const mutLines = mutatedSource.split(/\r?\n/);
   const lineIndex = Math.max(0, line - 1);
   const before = origLines[lineIndex] ?? '';
   const after = mutLines[lineIndex] ?? '';
