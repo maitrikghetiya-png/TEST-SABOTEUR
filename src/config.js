@@ -1,5 +1,6 @@
-import { existsSync, readFileSync } from 'node:fs';
-import { resolve } from 'node:path';
+import { accessSync, constants, existsSync, readFileSync } from 'node:fs';
+import os from 'node:os';
+import path, { resolve } from 'node:path';
 
 const REQUIRED_LIVE_VARS = [
   'GITHUB_TOKEN',
@@ -10,6 +11,27 @@ const REQUIRED_LIVE_VARS = [
   'SONARQUBE_PROJECT_KEY',
 ];
 
+export const ACCEPTED_REASONING_EFFORTS = Object.freeze([
+  'off',
+  'none',
+  'minimal',
+  'low',
+  'medium',
+  'high',
+  'xhigh',
+  'max',
+  'ultra',
+]);
+
+export const ACCEPTED_PERMISSION_MODES = Object.freeze([
+  'allow-and-record',
+  'auto-approve-ask',
+  'fail-on-ask',
+]);
+
+const REASONING_EFFORT_SET = new Set(ACCEPTED_REASONING_EFFORTS);
+const PERMISSION_MODE_SET = new Set(ACCEPTED_PERMISSION_MODES);
+
 function parseBoolean(value, fallback = false) {
   if (value === undefined || value === null || value === '') return fallback;
   const normalized = String(value).trim().toLowerCase();
@@ -18,11 +40,99 @@ function parseBoolean(value, fallback = false) {
   return fallback;
 }
 
-function parsePositiveInt(value, fallback) {
+function parseNonNegativeInt(value, fallback) {
   if (value === undefined || value === null || value === '') return fallback;
   const parsed = Number.parseInt(String(value), 10);
   if (!Number.isInteger(parsed) || parsed < 0) return fallback;
   return parsed;
+}
+
+export function parsePositiveIntStrict(name, value, fallback) {
+  if (value === undefined || value === null || String(value).trim() === '') {
+    return fallback;
+  }
+  const raw = String(value).trim();
+  if (!/^\d+$/.test(raw)) {
+    throw new Error(`Invalid ${name}="${raw}": must be a positive integer`);
+  }
+  const parsed = Number.parseInt(raw, 10);
+  if (!Number.isInteger(parsed) || parsed <= 0) {
+    throw new Error(`Invalid ${name}="${raw}": must be a positive integer`);
+  }
+  return parsed;
+}
+
+export function parseReasoningEffort(value, fallback = 'low') {
+  if (value === undefined || value === null || String(value).trim() === '') {
+    return fallback;
+  }
+  const normalized = String(value).trim().toLowerCase();
+  if (!REASONING_EFFORT_SET.has(normalized)) {
+    throw new Error(
+      `Invalid TIRION_REASONING_EFFORT="${normalized}". Accepted: ${ACCEPTED_REASONING_EFFORTS.join(', ')}`,
+    );
+  }
+  return normalized;
+}
+
+export function parsePermissionMode(value, fallback = 'fail-on-ask') {
+  if (value === undefined || value === null || String(value).trim() === '') {
+    return fallback;
+  }
+  const normalized = String(value).trim().toLowerCase();
+  if (!PERMISSION_MODE_SET.has(normalized)) {
+    throw new Error(
+      `Invalid TIRION_PERMISSION_MODE="${normalized}". Accepted: ${ACCEPTED_PERMISSION_MODES.join(', ')}`,
+    );
+  }
+  return normalized;
+}
+
+function isExecutable(filePath, accessImpl = accessSync) {
+  try {
+    accessImpl(filePath, constants.X_OK);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Resolves the Tirion executable path.
+ * Explicit paths are always honored as-is.
+ * When command is bare 'tirion' and not found on PATH, safely falls back to ~/.local/bin/tirion.
+ */
+export function resolveTirionCommand(
+  command = 'tirion',
+  {
+    env = process.env,
+    homeDir = os.homedir(),
+    existsImpl = existsSync,
+    accessImpl = accessSync,
+  } = {},
+) {
+  const trimmed = String(command ?? '').trim() || 'tirion';
+  if (trimmed.includes('/') || trimmed.includes('\\')) {
+    return trimmed;
+  }
+
+  const pathVar = env.PATH || '';
+  for (const dir of pathVar.split(path.delimiter)) {
+    if (!dir) continue;
+    const candidate = path.join(dir, trimmed);
+    if (existsImpl(candidate) && isExecutable(candidate, accessImpl)) {
+      return candidate;
+    }
+  }
+
+  if (trimmed === 'tirion' && homeDir) {
+    const localCandidate = path.join(homeDir, '.local', 'bin', 'tirion');
+    if (existsImpl(localCandidate) && isExecutable(localCandidate, accessImpl)) {
+      return localCandidate;
+    }
+  }
+
+  return trimmed;
 }
 
 /**
@@ -51,13 +161,18 @@ export function loadDotEnv(filePath = resolve(process.cwd(), '.env'), targetEnv 
 }
 
 export function loadConfig(env = process.env) {
+  const tirionCommand = (env.TIRION_COMMAND || 'tirion').trim() || 'tirion';
+  const tirionTimeoutSeconds = parsePositiveIntStrict('TIRION_TIMEOUT', env.TIRION_TIMEOUT, 120);
+  const tirionReasoningEffort = parseReasoningEffort(env.TIRION_REASONING_EFFORT, 'low');
+  const tirionPermissionMode = parsePermissionMode(env.TIRION_PERMISSION_MODE, 'fail-on-ask');
+
   return {
     nodeEnv: env.NODE_ENV || 'development',
     autoMerge: parseBoolean(env.AUTO_MERGE, false),
-    maxRetries: parsePositiveInt(env.MAX_RETRIES, 2),
-    sonarqubeTimeoutMs: parsePositiveInt(env.SONARQUBE_TIMEOUT_MS, 180_000),
-    runnerTimeoutMs: parsePositiveInt(env.RUNNER_TIMEOUT_MS, 30_000),
-    writerTimeoutMs: parsePositiveInt(env.WRITER_TIMEOUT_MS, 600_000),
+    maxRetries: parseNonNegativeInt(env.MAX_RETRIES, 2),
+    sonarqubeTimeoutMs: parseNonNegativeInt(env.SONARQUBE_TIMEOUT_MS, 180_000),
+    runnerTimeoutMs: parseNonNegativeInt(env.RUNNER_TIMEOUT_MS, 30_000),
+    writerTimeoutMs: parseNonNegativeInt(env.WRITER_TIMEOUT_MS, 600_000),
     github: {
       token: env.GITHUB_TOKEN || '',
       owner: env.GITHUB_OWNER || '',
@@ -70,7 +185,15 @@ export function loadConfig(env = process.env) {
       projectKey: env.SONARQUBE_PROJECT_KEY || '',
       hostUrl: env.SONARQUBE_HOST_URL || 'https://sonarcloud.io',
     },
-    tirionCommand: env.TIRION_COMMAND || 'tirion',
+    tirionCommand,
+    tirion: {
+      command: tirionCommand,
+      timeoutSeconds: tirionTimeoutSeconds,
+      reasoningEffort: tirionReasoningEffort,
+      permissionMode: tirionPermissionMode,
+      ephemeral: true,
+      format: 'jsonl',
+    },
     omegaEnabled: parseBoolean(env.OMEGA_ENABLED, false),
     makeWebhookUrl: (env.MAKE_WEBHOOK_URL || '').trim(),
   };

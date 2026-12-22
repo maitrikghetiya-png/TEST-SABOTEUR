@@ -81,6 +81,26 @@ When all five pass:
 - Never includes tokens, env values, or source code.
 - Errors are logged and never stop or corrupt the orchestrator run.
 
-## 7. Omega Integration Boundary
+## 7. Tirion CLI Execution Contract (`src/integrations/tirion-cli.js`)
 
-When `@future-agi/omega-core`, `@future-agi/omega-sdk`, and `@future-agi/omega-memory` are installed and configured (`OMEGA_ENABLED=true`), wire the orchestrator steps to the verified Omega crash-safe workflow pattern from `examples/cookbook/39-crash-safe-workflow`. Until then, the core Node.js orchestrator runs directly with identical state persistence and recovery guarantees.
+Verified against `tirion v0.6.0.998` with Google Gemini (`gemini-helium`):
+
+| Env Var | Default | CLI Flag |
+|---|---|---|
+| `TIRION_COMMAND` | `tirion` (fallback `~/.local/bin/tirion`) | Executable path |
+| `TIRION_TIMEOUT` | `120` | `--timeout <seconds>` |
+| `TIRION_REASONING_EFFORT` | `low` | `--reasoning-effort <effort>` |
+| `TIRION_PERMISSION_MODE` | `fail-on-ask` | `--prompt-permission-mode <mode>` (`allow-and-record` \| `auto-approve-ask` \| `fail-on-ask`) |
+
+Always invoked with `shell: false`, argument array, `--ephemeral`, and `--format jsonl`. No internal retries — orchestrator owns retry limits.
+
+Exit code classification:
+- `0`: require valid JSONL `run_outcome` with `data.outcome.status === 'completed'` (empty or malformed output fails as `invalid_output`).
+- `143`: `timeout` (`retryable: false`).
+- `75`: `connection_error` (`retryable: true`).
+- Other non-zero: `cli_error` (`retryable: false`).
+- Spawn error (e.g., `ENOENT`): `spawn_error` (`retryable: false`).
+
+## 8. Omega Integration Boundary
+
+`@future-agi/omega-core@1.9.0`, `@future-agi/omega-sdk@1.9.0`, and `@future-agi/omega-memory@1.9.0` are installed. Keep `OMEGA_ENABLED=false` until the five-agent workflow graph is built and verified with `validateAgentWorkflow` from `@future-agi/omega-core/workflow-validation`. The orchestrator explicitly refuses `OMEGA_ENABLED=true` until that graph is wired.

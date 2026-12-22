@@ -14,13 +14,20 @@ import {
 import { sendMakeWebhook } from './integrations/make-hook.js';
 
 export const TEMP_DIR_PREFIX = 'saboteur-';
+export const WORKTREE_TEMP_ROOT_NAME = 'test-saboteur-worktrees';
 export const REQUIRED_VERIFICATION_RUNS = 3;
 
 /**
  * Deletes stale temporary mutation copies left behind by an interrupted run.
+ * Never removes active paths explicitly listed in `activePaths`.
  */
-export async function cleanupStaleTempDirs(baseTmpDir = tmpdir(), prefix = TEMP_DIR_PREFIX) {
+export async function cleanupStaleTempDirs(
+  baseTmpDir = tmpdir(),
+  prefix = TEMP_DIR_PREFIX,
+  { activePaths = [] } = {},
+) {
   const removed = [];
+  const activeSet = new Set(activePaths.map((p) => String(p)));
   let entries;
   try {
     entries = await readdir(baseTmpDir, { withFileTypes: true });
@@ -31,8 +38,52 @@ export async function cleanupStaleTempDirs(baseTmpDir = tmpdir(), prefix = TEMP_
   for (const entry of entries) {
     if (!entry.isDirectory() || !entry.name.startsWith(prefix)) continue;
     const fullPath = join(baseTmpDir, entry.name);
+    if (activeSet.has(fullPath)) continue;
     await rm(fullPath, { recursive: true, force: true }).catch(() => {});
     removed.push(fullPath);
+  }
+  return removed;
+}
+
+/**
+ * Removes stale Writer worktree directories that are NOT referenced by any
+ * non-terminal mutant in saved state.
+ */
+export async function cleanupStaleWorktreeDirs(
+  baseTmpDir = tmpdir(),
+  state = {},
+  { rootName = WORKTREE_TEMP_ROOT_NAME } = {},
+) {
+  const activeDirs = new Set(
+    Object.values(state)
+      .filter((r) => r && !isTerminalStep(r.step) && r.worktreeDir)
+      .map((r) => String(r.worktreeDir)),
+  );
+  const rootDir = join(baseTmpDir, rootName);
+  const removed = [];
+  let runEntries;
+  try {
+    runEntries = await readdir(rootDir, { withFileTypes: true });
+  } catch {
+    return removed;
+  }
+
+  for (const runEntry of runEntries) {
+    if (!runEntry.isDirectory()) continue;
+    const runPath = join(rootDir, runEntry.name);
+    let mutantEntries;
+    try {
+      mutantEntries = await readdir(runPath, { withFileTypes: true });
+    } catch {
+      continue;
+    }
+    for (const mutantEntry of mutantEntries) {
+      if (!mutantEntry.isDirectory()) continue;
+      const mutantPath = join(runPath, mutantEntry.name);
+      if (activeDirs.has(mutantPath)) continue;
+      await rm(mutantPath, { recursive: true, force: true }).catch(() => {});
+      removed.push(mutantPath);
+    }
   }
   return removed;
 }
@@ -327,19 +378,27 @@ export async function runOrchestrator({
     );
   }
 
+  if (config.omegaEnabled) {
+    throw new Error(
+      'OMEGA_ENABLED=true is not yet active: Omega workflow graph must be validated with validateAgentWorkflow before enabling.',
+    );
+  }
+
+  const existingState = await loadState(statePath);
   const removedDirs = await cleanupStaleTempDirs(baseTmpDir);
-  if (removedDirs.length > 0) {
+  const removedWorktrees = await cleanupStaleWorktreeDirs(baseTmpDir, existingState);
+  const allRemoved = [...removedDirs, ...removedWorktrees];
+  if (allRemoved.length > 0) {
     await logEvent(
       {
         actor: 'orchestrator',
         action: 'CLEANUP',
-        result: `removed_${removedDirs.length}_stale_tmp_dirs`,
+        result: `removed_${allRemoved.length}_stale_tmp_dirs`,
       },
       { logPath },
     );
   }
 
-  const existingState = await loadState(statePath);
   const existingCount = Object.keys(existingState).length;
   await logEvent(
     {
