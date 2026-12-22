@@ -9,8 +9,10 @@
   },
   "scripts": {
     "start": "node src/orchestrator.js",
-    "test": "node --test",
-    "test:member1": "node --test tests/state/*.test.js tests/logger/*.test.js tests/config/*.test.js tests/orchestrator/*.test.js"
+    "test": "node --test \"test/**/*.test.js\" \"tests/**/*.test.js\"",
+    "test:member1": "node --test tests/state/*.test.js tests/logger/*.test.js tests/config/*.test.js tests/orchestrator/*.test.js",
+    "test:demo": "node --test \"demo/test/**/*.test.js\"",
+    "test:all": "node --test \"test/**/*.test.js\" \"tests/**/*.test.js\" \"demo/test/**/*.test.js\""
   },
   "keywords": [
     "mutation-testing",
