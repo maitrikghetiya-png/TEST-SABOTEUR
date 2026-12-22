@@ -1,6 +1,7 @@
 {
   "name": "test-saboteur",
   "version": "0.1.0",
+  "private": true,
   "description": "Unattended, restartable mutation-testing agent crew on Omega and Tirion.",
   "type": "module",
   "engines": {
@@ -18,5 +19,12 @@
     "sonarqube",
     "agents"
   ],
-  "license": "MIT"
+  "license": "MIT",
+  "dependencies": {
+    "@future-agi/omega-core": "^1.9.0",
+    "@future-agi/omega-memory": "^1.9.0",
+    "@future-agi/omega-sdk": "^1.9.0",
+    "acorn": "^8.19.2",
+    "acorn-walk": "^8.3.5"
+  }
 }
