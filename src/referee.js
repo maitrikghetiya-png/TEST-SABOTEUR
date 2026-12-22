@@ -232,10 +232,18 @@ export function inspectTestIntegrity({ diffText = '', deletedFiles = [] }) {
   }
 
   let currentFile = 'unknown';
-  let removedTests = 0;
-  let addedTests = 0;
-  let removedAssertions = 0;
-  let addedAssertions = 0;
+  const fileStats = new Map();
+  const getFileStats = (file) => {
+    if (!fileStats.has(file)) {
+      fileStats.set(file, {
+        removedTests: 0,
+        addedTests: 0,
+        removedAssertions: 0,
+        addedAssertions: 0,
+      });
+    }
+    return fileStats.get(file);
+  };
 
   for (const line of String(diffText ?? '').split(/\r?\n/)) {
     if (line.startsWith('+++ b/')) {
@@ -249,6 +257,7 @@ export function inspectTestIntegrity({ diffText = '', deletedFiles = [] }) {
 
     if (line.startsWith('+')) {
       const content = line.slice(1);
+      const stats = getFileStats(currentFile);
       if (SKIP_PATTERN.test(content)) {
         findings.push({
           file: currentFile,
@@ -277,29 +286,32 @@ export function inspectTestIntegrity({ diffText = '', deletedFiles = [] }) {
           detail: `Tautological assertion added: ${content.trim()}`,
         });
       }
-      if (TEST_DECL_PATTERN.test(content)) addedTests += 1;
-      if (ASSERTION_PATTERN.test(content)) addedAssertions += 1;
+      if (TEST_DECL_PATTERN.test(content)) stats.addedTests += 1;
+      if (ASSERTION_PATTERN.test(content)) stats.addedAssertions += 1;
     } else if (line.startsWith('-')) {
       const content = line.slice(1);
-      if (TEST_DECL_PATTERN.test(content)) removedTests += 1;
-      if (ASSERTION_PATTERN.test(content)) removedAssertions += 1;
+      const stats = getFileStats(currentFile);
+      if (TEST_DECL_PATTERN.test(content)) stats.removedTests += 1;
+      if (ASSERTION_PATTERN.test(content)) stats.removedAssertions += 1;
     }
   }
 
-  if (removedTests > addedTests) {
-    findings.push({
-      file: currentFile,
-      rule: 'deleted_test',
-      detail: `Existing tests were deleted or reduced (removed ${removedTests}, added ${addedTests}).`,
-    });
-  }
+  for (const [file, stats] of fileStats.entries()) {
+    if (stats.removedTests > stats.addedTests) {
+      findings.push({
+        file,
+        rule: 'deleted_test',
+        detail: `Existing tests were deleted or reduced in ${file} (removed ${stats.removedTests}, added ${stats.addedTests}).`,
+      });
+    }
 
-  if (removedAssertions > addedAssertions) {
-    findings.push({
-      file: currentFile,
-      rule: 'weakened_test',
-      detail: `Existing assertions were removed or weakened (removed ${removedAssertions}, added ${addedAssertions}).`,
-    });
+    if (stats.removedAssertions > stats.addedAssertions) {
+      findings.push({
+        file,
+        rule: 'weakened_test',
+        detail: `Existing assertions were removed or weakened in ${file} (removed ${stats.removedAssertions}, added ${stats.addedAssertions}).`,
+      });
+    }
   }
 
   return {

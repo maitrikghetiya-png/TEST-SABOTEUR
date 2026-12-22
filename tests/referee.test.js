@@ -143,6 +143,55 @@ describe('inspectTestIntegrity', () => {
     assert.ok(rules.includes('forbidden_nosonar'));
     assert.ok(rules.includes('weakened_assertion'));
   });
+
+  it('flags an assertion removed from one file even when assertions are added in a new file', () => {
+    const diffText = [
+      '+++ b/tests/existing.test.js',
+      '-  assert.equal(add(2, 3), 5);',
+      '+++ b/tests/new.test.js',
+      '+  assert.equal(add(1, 2), 3);',
+      '+  assert.equal(add(4, 5), 9);',
+    ].join('\n');
+
+    const res = inspectTestIntegrity({ diffText });
+    assert.equal(res.passed, false);
+    assert.equal(res.findings.length, 1);
+    assert.equal(res.findings[0].file, 'tests/existing.test.js');
+    assert.equal(res.findings[0].rule, 'weakened_test');
+  });
+
+  it('flags tests removed from one file even when tests are added in another file', () => {
+    const diffText = [
+      '+++ b/tests/existing.test.js',
+      "-it('old behavior', () => {",
+      '+++ b/tests/other.test.js',
+      "+it('new behavior 1', () => {",
+      "+it('new behavior 2', () => {",
+    ].join('\n');
+
+    const res = inspectTestIntegrity({ diffText });
+    assert.equal(res.passed, false);
+    assert.equal(res.findings.length, 1);
+    assert.equal(res.findings[0].file, 'tests/existing.test.js');
+    assert.equal(res.findings[0].rule, 'deleted_test');
+  });
+
+  it('passes valid multi-file changes that do not weaken or delete existing tests', () => {
+    const diffText = [
+      '+++ b/tests/existing.test.js',
+      "-  assert.equal(add(2, 3), 5);",
+      "+  assert.strictEqual(add(2, 3), 5);",
+      "+  assert.strictEqual(add(-1, 1), 0);",
+      '+++ b/tests/new.test.js',
+      "+it('handles large numbers', () => {",
+      '+  assert.strictEqual(add(100, 200), 300);',
+      '+});',
+    ].join('\n');
+
+    const res = inspectTestIntegrity({ diffText });
+    assert.equal(res.passed, true);
+    assert.deepEqual(res.findings, []);
+  });
 });
 
 describe('fetchSonarQualityGate', () => {
