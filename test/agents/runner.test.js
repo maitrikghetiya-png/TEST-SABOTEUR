@@ -190,6 +190,47 @@ describe('runRunner', () => {
     );
   });
 
+  it('supports Set-based completedIds and continues when async onResult rejects', async () => {
+    const executed = [];
+    const mockRun = async (mutant) => {
+      executed.push(mutant.id);
+      return {
+        mutantId: mutant.id,
+        filePath: mutant.filePath,
+        status: 'survived',
+        reason: null,
+        exitCode: 0,
+        signal: null,
+        durationMs: 1,
+        stdout: '',
+        stderr: '',
+        timestamp: new Date().toISOString(),
+        tempDirCleaned: true,
+      };
+    };
+
+    const results = await runRunner(
+      {
+        mutants: [
+          { id: 'm_1', filePath: 'src/a.js' },
+          { id: 'm_2', filePath: 'src/a.js' },
+          { id: 'm_3', filePath: 'src/a.js' },
+        ],
+        completedIds: new Set(['m_2']),
+        onResult: async () => {
+          throw new Error('async observer failure');
+        },
+      },
+      { runMutantImpl: mockRun }
+    );
+
+    assert.deepEqual(executed, ['m_1', 'm_3']);
+    assert.deepEqual(
+      results.map((r) => r.mutantId),
+      ['m_1', 'm_3']
+    );
+  });
+
   it('returns an empty array for an empty mutant queue', async () => {
     const results = await runRunner({ mutants: [] });
     assert.deepEqual(results, []);
@@ -199,6 +240,7 @@ describe('runRunner', () => {
     await assert.rejects(() => runRunner(null), TypeError);
     await assert.rejects(() => runRunner({ mutants: 'not-an-array' }), TypeError);
     await assert.rejects(() => runRunner({ mutants: [], completedIds: 123 }), TypeError);
+    await assert.rejects(() => runRunner({ mutants: [], completedIds: 'm_123' }), TypeError);
     await assert.rejects(() => runRunner({ mutants: [], onResult: 'nope' }), TypeError);
     await assert.rejects(() => runRunner({ mutants: [], timeoutMs: -1 }), RangeError);
   });

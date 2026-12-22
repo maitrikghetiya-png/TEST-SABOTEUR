@@ -25,8 +25,12 @@ export function runSaboteur(input) {
   if (typeof input.filePath !== 'string' || !input.filePath.trim()) {
     throw new TypeError('input.filePath must be a non-empty string.');
   }
-  if (input.skipIds !== undefined && input.skipIds !== null && typeof input.skipIds[Symbol.iterator] !== 'function') {
-    throw new TypeError('input.skipIds must be iterable when provided.');
+  if (
+    input.skipIds !== undefined &&
+    input.skipIds !== null &&
+    (typeof input.skipIds === 'string' || typeof input.skipIds[Symbol.iterator] !== 'function')
+  ) {
+    throw new TypeError('input.skipIds must be a non-string iterable when provided.');
   }
 
   return generateMutants(input.source, {

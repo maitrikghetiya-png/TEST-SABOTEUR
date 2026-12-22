@@ -1,6 +1,6 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readdir, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { generateMutants } from '../src/mutate.js';
@@ -60,6 +60,40 @@ describe('classifyFailure', () => {
       classifyFailure('AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:', '', false),
       { status: 'caught', reason: null }
     );
+  });
+
+  it('classifies AssertionError mentioning TypeError as caught', () => {
+    const tap = [
+      'test at test/app.test.js:5:1',
+      '✖ throws on bad input (1.0ms)',
+      '  AssertionError [ERR_ASSERTION]: Missing expected exception (TypeError: expected failure).',
+      '  + actual - expected',
+      "  - 'TypeError: expected failure'",
+      "  + 'RangeError: actual failure'",
+    ].join('\n');
+    assert.deepEqual(classifyFailure(tap, '', false), { status: 'caught', reason: null });
+  });
+
+  it('classifies mixed AssertionError and genuine runtime TypeError as invalid/runtime', () => {
+    const tap = [
+      'test at test/app.test.js:5:1',
+      '✖ assertion test (1.0ms)',
+      '  AssertionError [ERR_ASSERTION]: Expected 1 to equal 2',
+      'test at test/app.test.js:9:1',
+      '✖ crashing test (1.0ms)',
+      '  TypeError: foo is not a function',
+    ].join('\n');
+    assert.deepEqual(classifyFailure(tap, '', false), { status: 'invalid', reason: 'runtime' });
+  });
+
+  it('classifies uncaught TypeError on stderr as invalid/runtime even when stdout ends in AssertionError', () => {
+    const stdout = [
+      'test at test/app.test.js:5:1',
+      '✖ assertion test (1.0ms)',
+      '  AssertionError [ERR_ASSERTION]: Expected 1 to equal 2',
+    ].join('\n');
+    const stderr = 'TypeError: boom\n    at file:///tmp/test/app.js:1:1';
+    assert.deepEqual(classifyFailure(stdout, stderr, false), { status: 'invalid', reason: 'runtime' });
   });
 });
 
@@ -233,5 +267,82 @@ describe('runMutant', () => {
       () => runMutant({ id: 'm_2', filePath: '/etc/passwd', start: 0, end: 1, originalOperator: '+', replacementOperator: '-' }),
       /must be relative/i
     );
+    await assert.rejects(
+      () => runMutant({ id: 'm_3', filePath: '..\\secret.js', start: 0, end: 1, originalOperator: '+', replacementOperator: '-' }),
+      /path traversal/i
+    );
+    await assert.rejects(
+      () => runMutant({ id: 'm_4', filePath: 'src/../../secret.js', start: 0, end: 1, originalOperator: '+', replacementOperator: '-' }),
+      /path traversal/i
+    );
+    await assert.rejects(
+      () => runMutant({ id: 'm_5', filePath: 'src/app.js\0.txt', start: 0, end: 1, originalOperator: '+', replacementOperator: '-' }),
+      /null byte/i
+    );
+  });
+
+  it('rejects symlink target paths that escape the temporary directory and cleans up', async () => {
+    const source = 'export function add(a, b) { return a + b; }\n';
+    const fixtureDir = await createFixture({ source, testCode: "import test from 'node:test'; test('ok', () => {});\n" });
+    const outsideDir = await mkdtemp(path.join(os.tmpdir(), 'test-saboteur-outside-'));
+    const outsideFile = path.join(outsideDir, 'outside.js');
+    const tempRoot = await createTempRoot();
+    try {
+      await writeFile(outsideFile, source, 'utf8');
+      await symlink(outsideFile, path.join(fixtureDir, 'src', 'escape.js'));
+
+      const [mutant] = generateMutants(source, { filePath: 'src/escape.js' });
+      const result = await runMutant(mutant, { projectDir: fixtureDir, tempRoot });
+
+      assert.equal(result.status, 'invalid');
+      assert.equal(result.reason, 'runtime');
+      assert.match(result.stderr, /symlink/i);
+      assert.equal(result.tempDirCleaned, true);
+      assert.equal(await readFile(outsideFile, 'utf8'), source);
+      assert.deepEqual(await listRunnerTempDirs(tempRoot), []);
+    } finally {
+      await rm(tempRoot, { recursive: true, force: true });
+      await rm(outsideDir, { recursive: true, force: true });
+      await rm(fixtureDir, { recursive: true, force: true });
+    }
+  });
+
+  it('handles missing target files and cleans up temp directory', async () => {
+    const source = 'export function add(a, b) { return a + b; }\n';
+    const fixtureDir = await createFixture({ source, testCode: "import test from 'node:test'; test('ok', () => {});\n" });
+    const tempRoot = await createTempRoot();
+    try {
+      const [mutant] = generateMutants(source, { filePath: 'src/missing.js' });
+      const result = await runMutant(mutant, { projectDir: fixtureDir, tempRoot });
+
+      assert.equal(result.status, 'invalid');
+      assert.equal(result.reason, 'runtime');
+      assert.equal(result.tempDirCleaned, true);
+      assert.match(result.stderr, /ENOENT/);
+      assert.deepEqual(await listRunnerTempDirs(tempRoot), []);
+    } finally {
+      await rm(tempRoot, { recursive: true, force: true });
+      await rm(fixtureDir, { recursive: true, force: true });
+    }
+  });
+
+  it('cleans up temp directory after mutation drift errors', async () => {
+    const original = 'export function add(a, b) { return a + b; }\n';
+    const drifted = 'export function add(a, b) { return a - b; }\n';
+    const fixtureDir = await createFixture({ source: drifted, testCode: "import test from 'node:test'; test('ok', () => {});\n" });
+    const tempRoot = await createTempRoot();
+    try {
+      const [mutant] = generateMutants(original, { filePath: 'src/app.js' });
+      const result = await runMutant(mutant, { projectDir: fixtureDir, tempRoot });
+
+      assert.equal(result.status, 'invalid');
+      assert.equal(result.reason, 'runtime');
+      assert.equal(result.tempDirCleaned, true);
+      assert.match(result.stderr, /operator mismatch/i);
+      assert.deepEqual(await listRunnerTempDirs(tempRoot), []);
+    } finally {
+      await rm(tempRoot, { recursive: true, force: true });
+      await rm(fixtureDir, { recursive: true, force: true });
+    }
   });
 });

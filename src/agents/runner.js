@@ -53,9 +53,9 @@ export async function runRunner(input, deps = {}) {
   if (
     input.completedIds !== undefined &&
     input.completedIds !== null &&
-    typeof input.completedIds[Symbol.iterator] !== 'function'
+    (typeof input.completedIds === 'string' || typeof input.completedIds[Symbol.iterator] !== 'function')
   ) {
-    throw new TypeError('input.completedIds must be iterable when provided.');
+    throw new TypeError('input.completedIds must be a non-string iterable when provided.');
   }
   if (input.onResult !== undefined && typeof input.onResult !== 'function') {
     throw new TypeError('input.onResult must be a function when provided.');
