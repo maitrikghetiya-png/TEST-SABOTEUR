@@ -4,10 +4,16 @@
   "private": true,
   "description": "Adversarial mutation-testing agent system (Test Saboteur)",
   "type": "module",
-  "scripts": {
-    "test": "node --test"
-  },
   "engines": {
-    "node": ">=20"
+    "node": ">=22.18.0"
+  },
+  "scripts": {
+    "test": "node --test \"test/**/*.test.js\" \"tests/**/*.test.js\"",
+    "test:demo": "node --test \"demo/test/**/*.test.js\"",
+    "test:all": "node --test \"test/**/*.test.js\" \"tests/**/*.test.js\" \"demo/test/**/*.test.js\""
+  },
+  "dependencies": {
+    "acorn": "^8.19.2",
+    "acorn-walk": "^8.3.5"
   }
 }
