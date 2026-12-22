@@ -1,6 +1,11 @@
 # Dependencies
 node_modules/
 
+# Environment / secrets
+.env
+.env.*
+!.env.example
+
 # Logs
 *.log
 npm-debug.log*
@@ -12,3 +17,9 @@ npm-debug.log*
 coverage/
 .tmp/
 *.tmp
+saboteur-*/
+
+# Runtime outputs
+state/progress.json
+runs/night-shift.log
+runs/report.html
