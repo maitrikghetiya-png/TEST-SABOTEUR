@@ -1,0 +1,13 @@
+{
+  "name": "test-saboteur",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Adversarial mutation-testing agent system (Test Saboteur)",
+  "type": "module",
+  "scripts": {
+    "test": "node --test"
+  },
+  "engines": {
+    "node": ">=20"
+  }
+}
