@@ -1,0 +1,11 @@
+node_modules/
+.env
+.env.*
+!.env.example
+.DS_Store
+coverage/
+*.tmp
+saboteur-*/
+state/progress.json
+runs/night-shift.log
+runs/report.html

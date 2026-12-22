@@ -1,0 +1,22 @@
+{
+  "name": "test-saboteur",
+  "version": "0.1.0",
+  "description": "Unattended, restartable mutation-testing agent crew on Omega and Tirion.",
+  "type": "module",
+  "engines": {
+    "node": ">=22.18.0"
+  },
+  "scripts": {
+    "start": "node src/orchestrator.js",
+    "test": "node --test",
+    "test:member1": "node --test tests/state/*.test.js tests/logger/*.test.js tests/config/*.test.js tests/orchestrator/*.test.js"
+  },
+  "keywords": [
+    "mutation-testing",
+    "omega",
+    "tirion",
+    "sonarqube",
+    "agents"
+  ],
+  "license": "MIT"
+}
