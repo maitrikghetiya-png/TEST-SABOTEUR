@@ -7,9 +7,15 @@ import { describe, it } from 'node:test';
 import { promisify } from 'node:util';
 
 import {
+  DEFAULT_PERMISSION_MODE,
+  DEFAULT_REASONING_EFFORT,
+  DEFAULT_TIRION_COMMAND,
+  EXIT_CODE_CONNECTION_FAILURE,
+  EXIT_CODE_TIMEOUT,
   MAX_ATTEMPTS,
   MAX_RETRIES,
   buildCandidateBranchName,
+  buildTirionArgs,
   buildWriterPrompt,
   defaultRunCommand,
   isTestFile,
@@ -17,6 +23,7 @@ import {
   runWriter,
   validateWriterInput,
 } from '../src/writer.js';
+import { writeTest } from '../src/agents/writer.js';
 
 const execFileAsync = promisify(execFile);
 
@@ -343,5 +350,218 @@ describe('runWriter', () => {
       await rm(worktreeRoot, { recursive: true, force: true });
       await rm(repoDir, { recursive: true, force: true });
     }
+  });
+
+  it('supports custom TIRION_COMMAND, custom timeout, reasoning effort low, ephemeral, and headless permission mode', async () => {
+    const repoDir = await initTempRepo();
+    const worktreeRoot = await mkdtemp(path.join(os.tmpdir(), 'ts-writer-wt-'));
+    const worktreeDir = path.join(worktreeRoot, 'candidate');
+    const captured = [];
+    const customCmd = 'custom-tirion-bin';
+
+    try {
+      const res = await runWriter(
+        {
+          runId: 'run-500',
+          mutant: { id: 'M-5', filePath: 'src/calc.js', diff: '- a + b\n+ a - b' },
+          repoDir,
+          baseRef: 'main',
+          worktreeDir,
+          attempt: 1,
+          timeoutMs: 45_000,
+        },
+        {
+          env: { TIRION_COMMAND: customCmd },
+          runCommand: async (opts) => {
+            if (opts.command === customCmd) {
+              captured.push(opts);
+              await writeFile(
+                path.join(opts.cwd, 'tests', 'custom.test.js'),
+                "import assert from 'node:assert/strict';\nassert.equal(2 + 2, 4);\n"
+              );
+              return { exitCode: 0, signal: null, stdout: 'ok', stderr: '', timedOut: false, error: null };
+            }
+            return defaultRunCommand(opts);
+          },
+        }
+      );
+
+      assert.equal(res.ok, true);
+      assert.equal(res.status, 'generated');
+      assert.equal(captured.length, 1);
+      assert.equal(captured[0].command, customCmd);
+      assert.equal(captured[0].timeoutMs, 45_000);
+      assert.equal(res.cli.command, customCmd);
+
+      const args = captured[0].args;
+      assert.equal(args[0], '--prompt');
+      assert.ok(args.includes('--reasoning-effort'));
+      assert.equal(args[args.indexOf('--reasoning-effort') + 1], DEFAULT_REASONING_EFFORT);
+      assert.equal(DEFAULT_REASONING_EFFORT, 'low');
+      assert.ok(args.includes('--ephemeral'));
+      assert.ok(args.includes('--prompt-permission-mode'));
+      assert.equal(args[args.indexOf('--prompt-permission-mode') + 1], DEFAULT_PERMISSION_MODE);
+      assert.equal(DEFAULT_PERMISSION_MODE, 'fail-on-ask');
+    } finally {
+      await execFileAsync('git', ['worktree', 'remove', '--force', worktreeDir], { cwd: repoDir }).catch(() => {});
+      await rm(worktreeRoot, { recursive: true, force: true });
+      await rm(repoDir, { recursive: true, force: true });
+    }
+  });
+
+  it('handles exit code 143 as timeout', async () => {
+    const repoDir = await initTempRepo();
+    const worktreeRoot = await mkdtemp(path.join(os.tmpdir(), 'ts-writer-wt-'));
+    const worktreeDir = path.join(worktreeRoot, 'candidate');
+
+    try {
+      const res = await runWriter(
+        {
+          runId: 'run-143',
+          mutant: { id: 'M-143', filePath: 'src/calc.js', diff: '- a + b\n+ a - b' },
+          repoDir,
+          baseRef: 'main',
+          worktreeDir,
+          attempt: 1,
+        },
+        {
+          runCommand: async (opts) => {
+            if (opts.command === DEFAULT_TIRION_COMMAND) {
+              return {
+                exitCode: EXIT_CODE_TIMEOUT,
+                signal: null,
+                stdout: '',
+                stderr: 'Terminated',
+                timedOut: false,
+                error: null,
+              };
+            }
+            return defaultRunCommand(opts);
+          },
+        }
+      );
+
+      assert.equal(res.ok, false);
+      assert.equal(res.status, 'timeout');
+      assert.equal(res.error.code, 'CLI_TIMEOUT');
+      assert.equal(res.error.exitCode, 143);
+      assert.equal(res.cli.timedOut, true);
+    } finally {
+      await execFileAsync('git', ['worktree', 'remove', '--force', worktreeDir], { cwd: repoDir }).catch(() => {});
+      await rm(worktreeRoot, { recursive: true, force: true });
+      await rm(repoDir, { recursive: true, force: true });
+    }
+  });
+
+  it('handles exit code 75 as connection failure', async () => {
+    const repoDir = await initTempRepo();
+    const worktreeRoot = await mkdtemp(path.join(os.tmpdir(), 'ts-writer-wt-'));
+    const worktreeDir = path.join(worktreeRoot, 'candidate');
+
+    try {
+      const res = await runWriter(
+        {
+          runId: 'run-75',
+          mutant: { id: 'M-75', filePath: 'src/calc.js', diff: '- a + b\n+ a - b' },
+          repoDir,
+          baseRef: 'main',
+          worktreeDir,
+          attempt: 1,
+        },
+        {
+          runCommand: async (opts) => {
+            if (opts.command === DEFAULT_TIRION_COMMAND) {
+              return {
+                exitCode: EXIT_CODE_CONNECTION_FAILURE,
+                signal: null,
+                stdout: '',
+                stderr: 'Upstream unreachable',
+                timedOut: false,
+                error: null,
+              };
+            }
+            return defaultRunCommand(opts);
+          },
+        }
+      );
+
+      assert.equal(res.ok, false);
+      assert.equal(res.status, 'connection_error');
+      assert.equal(res.error.code, 'CLI_CONNECTION_ERROR');
+      assert.equal(res.error.exitCode, 75);
+    } finally {
+      await execFileAsync('git', ['worktree', 'remove', '--force', worktreeDir], { cwd: repoDir }).catch(() => {});
+      await rm(worktreeRoot, { recursive: true, force: true });
+      await rm(repoDir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('buildTirionArgs', () => {
+  it('includes required headless flags by default', () => {
+    const args = buildTirionArgs({ prompt: 'write a test' });
+    assert.deepEqual(args, [
+      '--prompt',
+      'write a test',
+      '--reasoning-effort',
+      'low',
+      '--ephemeral',
+      '--prompt-permission-mode',
+      'fail-on-ask',
+    ]);
+  });
+});
+
+describe('writeTest adapter', () => {
+  it('delegates to runWriter and returns contract fields on success', async () => {
+    const repoDir = await initTempRepo();
+    const worktreeRoot = await mkdtemp(path.join(os.tmpdir(), 'ts-writer-adapter-'));
+    const worktreeDir = path.join(worktreeRoot, 'candidate');
+
+    try {
+      const res = await writeTest(
+        { id: 'src/calc.js:1:-', file: 'src/calc.js', change: '+ to -' },
+        {
+          runId: 'adapter-1',
+          repoDir,
+          baseRef: 'main',
+          worktreeDir,
+          existingBranch: 'saboteur/adapter-1/m1',
+          existingPr: 12,
+          attempt: 2,
+          lastReason: 'Previous test did not fail on mutant.',
+          runCommand: async (opts) => {
+            if (opts.command === DEFAULT_TIRION_COMMAND) {
+              await writeFile(
+                path.join(opts.cwd, 'tests', 'adapter.test.js'),
+                "import assert from 'node:assert/strict';\nassert.equal(1 + 2, 3);\n"
+              );
+              return { exitCode: 0, signal: null, stdout: 'done', stderr: '', timedOut: false, error: null };
+            }
+            return defaultRunCommand(opts);
+          },
+        }
+      );
+
+      assert.equal(res.ok, true);
+      assert.equal(res.id, 'src/calc.js:1:-');
+      assert.equal(res.branch, 'saboteur/adapter-1/m1');
+      assert.equal(res.pr, 12);
+      assert.deepEqual(res.changedFiles, ['tests/adapter.test.js']);
+      assert.equal(res.error, null);
+    } finally {
+      await execFileAsync('git', ['worktree', 'remove', '--force', worktreeDir], { cwd: repoDir }).catch(() => {});
+      await rm(worktreeRoot, { recursive: true, force: true });
+      await rm(repoDir, { recursive: true, force: true });
+    }
+  });
+
+  it('returns structured failure when Writer fails or input is incomplete', async () => {
+    const res = await writeTest({ id: 'M-bad' }, {});
+    assert.equal(res.ok, false);
+    assert.equal(res.id, 'M-bad');
+    assert.equal(res.status, 'invalid_input');
+    assert.ok(res.error);
+    assert.equal(res.error.code, 'INVALID_INPUT');
   });
 });

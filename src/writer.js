@@ -6,6 +6,11 @@ import path from 'node:path';
 export const MAX_RETRIES = 2;
 export const MAX_ATTEMPTS = 1 + MAX_RETRIES; // 1 initial attempt + max 2 retries
 export const DEFAULT_TIMEOUT_MS = 120_000;
+export const DEFAULT_TIRION_COMMAND = 'tirion';
+export const DEFAULT_REASONING_EFFORT = 'low';
+export const DEFAULT_PERMISSION_MODE = 'fail-on-ask';
+export const EXIT_CODE_TIMEOUT = 143;
+export const EXIT_CODE_CONNECTION_FAILURE = 75;
 
 const TEST_FILE_REGEX =
   /(?:^|\/)(?:tests?|__tests__)\/.*\.(?:[cm]?js|jsx|ts|tsx)$|\.(?:test|spec)\.(?:[cm]?js|jsx|ts|tsx)$/i;
@@ -100,6 +105,24 @@ export function validateWriterInput(input) {
   if (input.timeoutMs !== undefined) {
     if (typeof input.timeoutMs !== 'number' || !Number.isFinite(input.timeoutMs) || input.timeoutMs <= 0) {
       errors.push('timeoutMs must be a positive finite number.');
+    }
+  }
+
+  if (input.tirionCommand !== undefined) {
+    if (typeof input.tirionCommand !== 'string' || !input.tirionCommand.trim()) {
+      errors.push('tirionCommand must be a non-empty string when provided.');
+    }
+  }
+
+  if (input.permissionMode !== undefined) {
+    if (typeof input.permissionMode !== 'string' || !input.permissionMode.trim()) {
+      errors.push('permissionMode must be a non-empty string when provided.');
+    }
+  }
+
+  if (input.reasoningEffort !== undefined) {
+    if (typeof input.reasoningEffort !== 'string' || !input.reasoningEffort.trim()) {
+      errors.push('reasoningEffort must be a non-empty string when provided.');
     }
   }
 
@@ -363,11 +386,48 @@ function buildResult({
   };
 }
 
+function resolveTimeoutMs(inputTimeout, depsTimeout, env = process.env) {
+  if (inputTimeout !== undefined) return inputTimeout;
+  if (depsTimeout !== undefined) return depsTimeout;
+  const envVal = env?.TIRION_TIMEOUT_MS;
+  if (envVal !== undefined && String(envVal).trim() !== '') {
+    const parsed = Number(envVal);
+    if (Number.isFinite(parsed) && parsed > 0) return parsed;
+  }
+  return DEFAULT_TIMEOUT_MS;
+}
+
+function resolveTirionCommand(inputCommand, depsCommand, env = process.env) {
+  const raw = inputCommand ?? depsCommand ?? env?.TIRION_COMMAND ?? DEFAULT_TIRION_COMMAND;
+  const trimmed = String(raw ?? '').trim();
+  return trimmed || DEFAULT_TIRION_COMMAND;
+}
+
+/**
+ * Build CLI arguments for headless Tirion execution.
+ * Uses only documented Tirion CLI flags (`--prompt`, `--reasoning-effort`, `--ephemeral`, `--prompt-permission-mode`).
+ */
+export function buildTirionArgs({
+  prompt,
+  reasoningEffort = DEFAULT_REASONING_EFFORT,
+  permissionMode = DEFAULT_PERMISSION_MODE,
+}) {
+  return [
+    '--prompt',
+    prompt,
+    '--reasoning-effort',
+    reasoningEffort,
+    '--ephemeral',
+    '--prompt-permission-mode',
+    permissionMode,
+  ];
+}
+
 /**
  * Run the Test Writer Agent core workflow for a surviving mutant.
  *
  * @param {object} input
- * @param {object} [deps] - Injectable dependencies for testing (`runCommand`).
+ * @param {object} [deps] - Injectable dependencies for testing (`runCommand`, `tirionCommand`, `timeoutMs`, `env`).
  * @returns {Promise<object>} Structured JSON result.
  */
 export async function runWriter(input, deps = {}) {
@@ -407,7 +467,11 @@ export async function runWriter(input, deps = {}) {
   }
 
   const runCommand = deps.runCommand ?? defaultRunCommand;
-  const timeoutMs = input.timeoutMs ?? deps.timeoutMs ?? DEFAULT_TIMEOUT_MS;
+  const env = deps.env ?? process.env;
+  const timeoutMs = resolveTimeoutMs(input.timeoutMs, deps.timeoutMs, env);
+  const tirionCommand = resolveTirionCommand(input.tirionCommand, deps.tirionCommand, env);
+  const reasoningEffort = input.reasoningEffort ?? deps.reasoningEffort ?? DEFAULT_REASONING_EFFORT;
+  const permissionMode = input.permissionMode ?? deps.permissionMode ?? DEFAULT_PERMISSION_MODE;
   const candidateBranch =
     input.candidateBranch ?? buildCandidateBranchName({ runId, mutantId: input.mutant.id });
   const worktreeDir =
@@ -446,23 +510,34 @@ export async function runWriter(input, deps = {}) {
     refereeFeedback: input.refereeFeedback ?? null,
   });
 
+  const tirionArgs = buildTirionArgs({
+    prompt,
+    reasoningEffort,
+    permissionMode,
+  });
+
   const cliResult = await runCommand({
-    command: 'tirion',
-    args: ['--prompt', prompt],
+    command: tirionCommand,
+    args: tirionArgs,
     cwd: worktreeDir,
     timeoutMs,
   });
 
   const cliSummary = {
-    command: 'tirion',
+    command: tirionCommand,
+    args: tirionArgs,
     exitCode: cliResult.exitCode ?? null,
     signal: cliResult.signal ?? null,
     stdout: cliResult.stdout ?? '',
     stderr: cliResult.stderr ?? '',
-    timedOut: Boolean(cliResult.timedOut),
+    timedOut: Boolean(cliResult.timedOut) || cliResult.exitCode === EXIT_CODE_TIMEOUT,
   };
 
-  if (cliResult.timedOut) {
+  if (cliResult.timedOut || cliResult.exitCode === EXIT_CODE_TIMEOUT) {
+    const reason =
+      cliResult.exitCode === EXIT_CODE_TIMEOUT && !cliResult.timedOut
+        ? `tirion CLI exited with timeout code ${EXIT_CODE_TIMEOUT}.`
+        : `tirion CLI timed out after ${timeoutMs}ms.`;
     return buildResult({
       ok: false,
       status: 'timeout',
@@ -475,7 +550,28 @@ export async function runWriter(input, deps = {}) {
       cli: cliSummary,
       error: {
         code: 'CLI_TIMEOUT',
-        message: `tirion CLI timed out after ${timeoutMs}ms.`,
+        message: reason,
+        exitCode: cliResult.exitCode ?? null,
+        stderr: cliSummary.stderr,
+      },
+    });
+  }
+
+  if (cliResult.exitCode === EXIT_CODE_CONNECTION_FAILURE) {
+    return buildResult({
+      ok: false,
+      status: 'connection_error',
+      runId,
+      mutantId,
+      attempt,
+      candidateBranch,
+      worktreeDir,
+      prompt,
+      cli: cliSummary,
+      error: {
+        code: 'CLI_CONNECTION_ERROR',
+        message: `tirion CLI failed with connection error (exit code ${EXIT_CODE_CONNECTION_FAILURE}).`,
+        exitCode: EXIT_CODE_CONNECTION_FAILURE,
         stderr: cliSummary.stderr,
       },
     });
