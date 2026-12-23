@@ -1,11 +1,11 @@
 import { runWriter } from '../writer.js';
 
 /**
- * Pending Omega agent registration status.
- * `writeTest` is an Omega-independent adapter over `src/writer.js` matching
- * the shared contract in `docs/architecture.md`.
+ * Writer agent adapter status.
+ * `writeTest` and `createWriterAdapter` wrap `runWriter` in `../writer.js`
+ * matching the orchestrator and Omega workflow contract.
  */
-export const WRITER_AGENT_STATUS = 'pending_omega_integration';
+export const WRITER_AGENT_STATUS = 'adapter_ready';
 
 function normalizeMutant(mutant) {
   if (!mutant || typeof mutant !== 'object') return mutant;
@@ -28,6 +28,27 @@ function resolveRefereeFeedback(context) {
 }
 
 /**
+ * Resolves Writer timeout consistently across `timeoutMs`, `TIRION_TIMEOUT_MS`
+ * (milliseconds), and `TIRION_TIMEOUT` (seconds).
+ */
+export function resolveWriterTimeoutMs(contextTimeoutMs, env = process.env) {
+  if (typeof contextTimeoutMs === 'number' && Number.isFinite(contextTimeoutMs) && contextTimeoutMs > 0) {
+    return contextTimeoutMs;
+  }
+  const msRaw = env?.TIRION_TIMEOUT_MS;
+  if (msRaw !== undefined && String(msRaw).trim() !== '') {
+    const parsedMs = Number(msRaw);
+    if (Number.isFinite(parsedMs) && parsedMs > 0) return parsedMs;
+  }
+  const secRaw = env?.TIRION_TIMEOUT;
+  if (secRaw !== undefined && String(secRaw).trim() !== '') {
+    const parsedSec = Number(secRaw);
+    if (Number.isFinite(parsedSec) && parsedSec > 0) return parsedSec * 1000;
+  }
+  return undefined;
+}
+
+/**
  * Thin adapter matching the orchestrator contract:
  *   writeTest(mutant, context) -> Promise<{ ok, id, branch?, pr?, changedFiles?, error?, ... }>
  *
@@ -40,6 +61,7 @@ function resolveRefereeFeedback(context) {
  */
 export async function writeTest(mutant, context = {}) {
   const ctx = context && typeof context === 'object' ? context : {};
+  const resolvedEnv = ctx.env ?? process.env;
 
   const writerInput = {
     runId: ctx.runId,
@@ -50,7 +72,7 @@ export async function writeTest(mutant, context = {}) {
     candidateBranch: ctx.existingBranch ?? ctx.candidateBranch,
     attempt: ctx.attempt ?? 1,
     refereeFeedback: resolveRefereeFeedback(ctx),
-    timeoutMs: ctx.timeoutMs,
+    timeoutMs: resolveWriterTimeoutMs(ctx.timeoutMs, resolvedEnv),
     tirionCommand: ctx.tirionCommand,
     reasoningEffort: ctx.reasoningEffort,
     permissionMode: ctx.permissionMode,
@@ -76,5 +98,29 @@ export async function writeTest(mutant, context = {}) {
     testFilesChanged: result.testFilesChanged,
     sourceFilesTouched: result.sourceFilesTouched,
     cli: result.cli,
+  };
+}
+
+/**
+ * Creates a configured Writer adapter bound to `repoDir`, `baseRef`, and
+ * timeout/command defaults so callers do not need to supply them per mutant.
+ */
+export function createWriterAdapter(options = {}) {
+  return {
+    writeTest(mutant, context = {}) {
+      const mergedContext = {
+        runId: options.runId,
+        repoDir: options.repoDir,
+        baseRef: options.baseRef,
+        timeoutMs: options.timeoutMs,
+        tirionCommand: options.tirionCommand,
+        reasoningEffort: options.reasoningEffort,
+        permissionMode: options.permissionMode,
+        runCommand: options.runCommand,
+        env: options.env,
+        ...context,
+      };
+      return writeTest(mutant, mergedContext);
+    },
   };
 }
