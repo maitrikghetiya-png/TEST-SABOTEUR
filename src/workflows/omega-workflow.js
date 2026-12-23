@@ -348,12 +348,17 @@ export async function executeMutantWorkflow({
   let attempts = 0;
   let branch = null;
   let pr = null;
+  let worktreeDir = null;
 
   const finalize = async () => {
     await recordCheckpoint(status, { attempts, branch, pr, reason });
     let report = null;
     if (handlers.reporter) {
-      report = await handlers.reporter({ runId, mutantId: mutant?.id ?? null, status, attempts, branch, pr, reason });
+      try {
+        report = await handlers.reporter({ runId, mutantId: mutant?.id ?? null, status, attempts, branch, pr, reason });
+      } catch (err) {
+        report = { ok: false, error: err?.message || 'reporter failed' };
+      }
     }
     return { status, mutantId: mutant?.id ?? null, attempts, branch, pr, reason, report };
   };
@@ -393,9 +398,10 @@ export async function executeMutantWorkflow({
 
     branch = writeResult.branch ?? branch;
     pr = writeResult.pr ?? pr;
+    worktreeDir = writeResult.worktreeDir ?? worktreeDir;
 
     await recordCheckpoint('referee', { attempts, branch, pr });
-    verdict = await handlers.referee(mutant, { branch, pr, attempts });
+    verdict = await handlers.referee(mutant, { branch, pr, attempts, worktreeDir });
 
     if (
       verdict?.ok === true &&
@@ -410,6 +416,24 @@ export async function executeMutantWorkflow({
       status = 'needs_you';
       return finalize();
     }
+  }
+
+  if (!pr && typeof handlers.openPr === 'function') {
+    await recordCheckpoint('open_pr', { attempts, branch, pr });
+    const prResult = await handlers.openPr({ mutant, branch, worktreeDir });
+    if (!prResult?.ok || !Number.isInteger(prResult?.pr) || prResult.pr <= 0) {
+      status = 'needs_you';
+      reason = prResult?.reason || prResult?.error || 'Failed to open or reuse GitHub PR';
+      return finalize();
+    }
+    pr = prResult.pr;
+    branch = prResult.branch ?? branch;
+  }
+
+  if (!pr) {
+    status = 'needs_you';
+    reason = 'PR number is required before GitHub checks and SonarQube gate';
+    return finalize();
   }
 
   await recordCheckpoint('github_checks', { attempts, branch, pr });
